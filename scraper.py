@@ -1,6 +1,8 @@
 import os
 import re
 import hashlib
+import xml.etree.ElementTree as ET
+from urllib.parse import quote
 from datetime import datetime
 import requests
 from bs4 import BeautifulSoup
@@ -9,7 +11,8 @@ SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Accept": "application/rss+xml, application/xml, application/json, text/xml;q=0.9, */*;q=0.8"
 }
 
 
@@ -36,8 +39,7 @@ def extrair_data(texto: str):
     if match:
         dia, mes, ano = match.groups()
         try:
-            dt = datetime(int(ano), int(mes), int(dia))
-            return dt.strftime("%Y-%m-%d")
+            return datetime(int(ano), int(mes), int(dia)).strftime("%Y-%m-%d")
         except ValueError:
             return None
     return None
@@ -49,7 +51,7 @@ def classificar_escopo_e_local(texto: str):
     for c in cidades_sc:
         if c in t:
             return "Municipal", f"{c.title()} - SC"
-    if any(k in t for k in ["santa catarina", "fcc", "elisabete anderle", "pic ", "catarinense", "sc"]):
+    if any(k in t for k in ["santa catarina", "fcc", "elisabete anderle", "pic ", "catarinense", " sc"]):
         return "Estadual", "Santa Catarina - SC"
     return "Nacional", "Brasil"
 
@@ -89,128 +91,68 @@ def classificar_proponente(texto: str) -> str:
     return " / ".join(perfis) if perfis else "PF / MEI / PJ"
 
 
-def coletar_edital_cultural():
+def coletar_rss(url: str, orgao_padrao: str, limite: int = 15):
     resultados = []
-    urls = [
-        "https://editalcultural.com.br/editais-sc/",
-        "https://editalcultural.com.br/"
-    ]
-    for url in urls:
-        try:
-            resp = requests.get(url, headers=HEADERS, timeout=20)
-            if resp.status_code != 200:
-                continue
-            soup = BeautifulSoup(resp.text, "html.parser")
-            artigos = soup.select("article, .post, .entry")[:15]
-            for art in artigos:
-                link_tag = art.select_one("h2 a, h3 a, .entry-title a")
-                if not link_tag:
-                    continue
-                titulo = link_tag.get_text(strip=True)
-                href = link_tag.get("href", "")
-                resumo = art.get_text(" ", strip=True)
-                escopo, local = classificar_escopo_e_local(f"{titulo} {resumo}")
-                exige_res = "Sim" if escopo in ["Municipal", "Estadual"] else "Não"
-
-                resultados.append({
-                    "chave_unica": gerar_chave(href or titulo),
-                    "status": "Novo",
-                    "nome": titulo[:220],
-                    "orgao": "Edital Cultural (Agregador)",
-                    "area_cultural": classificar_area(f"{titulo} {resumo}"),
-                    "escopo": escopo,
-                    "localidade": local,
-                    "exige_residencia": exige_res,
-                    "proponente": classificar_proponente(resumo),
-                    "mecanismo": classificar_mecanismo(f"{titulo} {resumo}"),
-                    "valor_projeto": extrair_valor(resumo),
-                    "prazo_inscricao": extrair_data(resumo),
-                    "tempo_execucao": "Conforme edital",
-                    "link_oficial": href
-                })
-        except Exception as e:
-            print(f"Erro em {url}: {e}")
-    return resultados
-
-
-def coletar_mapa_cultura():
-    resultados = []
-    api_url = "https://mapas.cultura.gov.br/api/opportunity/find"
-    params = {
-        "@select": "id,name,shortDescription,registrationFrom,registrationTo,singleUrl",
-        "@limit": 25,
-        "@order": "createTimestamp DESC"
-    }
-    try:
-        resp = requests.get(api_url, params=params, headers=HEADERS, timeout=25)
-        if resp.status_code == 200:
-            dados = resp.json()
-            for item in dados:
-                nome = item.get("name", "").strip()
-                desc = item.get("shortDescription", "") or ""
-                link = item.get("singleUrl") or f"https://mapas.cultura.gov.br/oportunidade/{item.get('id')}"
-                reg_to = item.get("registrationTo")
-                prazo = None
-                if isinstance(reg_to, dict) and reg_to.get("date"):
-                    prazo = reg_to["date"][:10]
-                elif isinstance(reg_to, str) and len(reg_to) >= 10:
-                    prazo = reg_to[:10]
-
-                escopo, local = classificar_escopo_e_local(f"{nome} {desc}")
-                resultados.append({
-                    "chave_unica": gerar_chave(link),
-                    "status": "Novo",
-                    "nome": nome[:220],
-                    "orgao": "Mapa da Cultura / MinC",
-                    "area_cultural": classificar_area(f"{nome} {desc}"),
-                    "escopo": escopo,
-                    "localidade": local,
-                    "exige_residencia": "Sim" if escopo != "Nacional" else "Não",
-                    "proponente": classificar_proponente(desc),
-                    "mecanismo": classificar_mecanismo(f"{nome} {desc}"),
-                    "valor_projeto": extrair_valor(desc),
-                    "prazo_inscricao": prazo,
-                    "tempo_execucao": "Conforme edital",
-                    "link_oficial": link
-                })
-    except Exception as e:
-        print(f"Erro Mapa da Cultura: {e}")
-    return resultados
-
-
-def coletar_fcc_sc():
-    resultados = []
-    url = "https://www.cultura.sc.gov.br/editais"
     try:
         resp = requests.get(url, headers=HEADERS, timeout=20)
-        if resp.status_code == 200:
-            soup = BeautifulSoup(resp.text, "html.parser")
-            for a in soup.select("a[href*='edital'], a[href*='premio'], a[href*='pnab']")[:15]:
-                titulo = a.get_text(strip=True)
-                if len(titulo) < 12:
-                    continue
-                href = a.get("href", "")
-                if href.startswith("/"):
-                    href = f"https://www.cultura.sc.gov.br{href}"
-                resultados.append({
-                    "chave_unica": gerar_chave(href or titulo),
-                    "status": "Novo",
-                    "nome": titulo[:220],
-                    "orgao": "Fundação Catarinense de Cultura (FCC)",
-                    "area_cultural": classificar_area(titulo),
-                    "escopo": "Estadual",
-                    "localidade": "Santa Catarina - SC",
-                    "exige_residencia": "Sim",
-                    "proponente": "PF / MEI / PJ",
-                    "mecanismo": classificar_mecanismo(titulo),
-                    "valor_projeto": 0.0,
-                    "prazo_inscricao": extrair_data(titulo),
-                    "tempo_execucao": "Conforme edital",
-                    "link_oficial": href
-                })
+        if resp.status_code != 200:
+            print(f"Aviso RSS ({resp.status_code}) em {orgao_padrao}")
+            return resultados
+
+        root = ET.fromstring(resp.content)
+        for item in root.findall(".//item")[:limite]:
+            titulo = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            desc_html = item.findtext("description") or ""
+            desc = BeautifulSoup(desc_html, "html.parser").get_text(" ", strip=True)
+
+            source_tag = item.find("source")
+            orgao = source_tag.text.strip() if (source_tag is not None and source_tag.text) else orgao_padrao
+            if " - " in titulo and source_tag is not None:
+                titulo = titulo.rsplit(" - ", 1)[0].strip()
+
+            if not titulo:
+                continue
+
+            texto_completo = f"{titulo} {desc}"
+            escopo, local = classificar_escopo_e_local(texto_completo)
+            resultados.append({
+                "chave_unica": gerar_chave(titulo),
+                "status": "Novo",
+                "nome": titulo[:220],
+                "orgao": orgao[:120],
+                "area_cultural": classificar_area(texto_completo),
+                "escopo": escopo,
+                "localidade": local,
+                "exige_residencia": "Sim" if escopo in ["Municipal", "Estadual"] else "Não",
+                "proponente": classificar_proponente(texto_completo),
+                "mecanismo": classificar_mecanismo(texto_completo),
+                "valor_projeto": extrair_valor(texto_completo),
+                "prazo_inscricao": extrair_data(texto_completo),
+                "tempo_execucao": "Conforme edital",
+                "link_oficial": link
+            })
     except Exception as e:
-        print(f"Erro FCC SC: {e}")
+        print(f"Erro RSS ({orgao_padrao}): {e}")
     return resultados
+
+
+def coletar_todas_fontes():
+    todos = []
+    # 1. Feed direto Edital Cultural
+    todos.extend(coletar_rss("https://editalcultural.com.br/feed/", "Edital Cultural", 15))
+
+    # 2. Radar Google News RSS (SC, Vale do Itajaí e Editais Federais)
+    buscas = [
+        ('edital cultura "santa catarina" OR "FCC"', "Radar SC / FCC"),
+        ('edital cultura (gaspar OR blumenau OR itajai OR joinville OR florianopolis)', "Radar Municipal SC"),
+        ('edital cultura ("PNAB" OR "Aldir Blanc" OR "Funarte" OR "MinC")', "Radar Federal / MinC")
+    ]
+    for query, fonte in buscas:
+        rss_url = f"https://news.google.com/rss/search?q={quote(query)}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
+        todos.extend(coletar_rss(rss_url, fonte, 12))
+
+    return todos
 
 
 def salvar_no_supabase(lista_editais):
@@ -224,29 +166,38 @@ def salvar_no_supabase(lista_editais):
             unicos[ed["chave_unica"]] = ed
 
     payload = list(unicos.values())
+    print(f"Total único coletado: {len(payload)}")
     if not payload:
-        print("Nenhum edital encontrado nesta rodada.")
         return
 
-    endpoint = f"{SUPABASE_URL}/rest/v1/editais?on_conflict=chave_unica"
     headers = {
         "apikey": SUPABASE_KEY,
         "Content-Type": "application/json",
-        "Prefer": "resolution=ignore-duplicates"
+        "Prefer": "return=minimal"
     }
-    if not SUPABASE_KEY.startswith("sb_"):
+    if SUPABASE_KEY.startswith("eyJ"):
         headers["Authorization"] = f"Bearer {SUPABASE_KEY}"
 
-    resp = requests.post(endpoint, json=payload, headers=headers, timeout=30)
-    print(f"Status Supabase: {resp.status_code} | Total enviado: {len(payload)}")
-    if resp.status_code >= 400:
-        print("Detalhe:", resp.text)
+    # Verifica chaves já existentes para evitar duplicatas sem depender de constraint
+    existentes = set()
+    resp_get = requests.get(f"{SUPABASE_URL}/rest/v1/editais?select=chave_unica", headers=headers, timeout=20)
+    if resp_get.status_code == 200:
+        existentes = {row["chave_unica"] for row in resp_get.json() if row.get("chave_unica")}
+    else:
+        print(f"Aviso leitura Supabase ({resp_get.status_code}): {resp_get.text}")
+
+    novos = [item for item in payload if item["chave_unica"] not in existentes]
+    if not novos:
+        print("Banco já está atualizado (nenhum edital inédito nesta rodada).")
+        return
+
+    resp_post = requests.post(f"{SUPABASE_URL}/rest/v1/editais", json=novos, headers=headers, timeout=30)
+    print(f"Status Supabase: {resp_post.status_code} | Novos salvos: {len(novos)}")
+    if resp_post.status_code >= 400:
+        print("Detalhe erro:", resp_post.text)
 
 
 if __name__ == "__main__":
     print("Iniciando varredura Editais Hunter...")
-    ec = coletar_edital_cultural()
-    mc = coletar_mapa_cultura()
-    fcc = coletar_fcc_sc()
-    print(f"Coletados -> Edital Cultural: {len(ec)} | Mapa da Cultura: {len(mc)} | FCC SC: {len(fcc)}")
-    salvar_no_supabase(ec + mc + fcc)
+    lista = coletar_todas_fontes()
+    salvar_no_supabase(lista)

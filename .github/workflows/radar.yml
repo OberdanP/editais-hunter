@@ -1,0 +1,28 @@
+name: Radar Editais Hunter
+
+on:
+  schedule:
+    # Roda automaticamente todos os dias às 08h, 13h e 18h (Horário de Brasília)
+    - cron: '0 11,16,21 * * *'
+  workflow_dispatch:
+
+jobs:
+  varredura:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar bibliotecas
+        run: pip install requests beautifulsoup4
+
+      - name: Executar Robô Coletor
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python scraper.py

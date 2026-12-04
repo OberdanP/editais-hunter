@@ -6,7 +6,7 @@ import requests
 from bs4 import BeautifulSoup
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -138,8 +138,8 @@ def coletar_mapa_cultura():
     api_url = "https://mapas.cultura.gov.br/api/opportunity/find"
     params = {
         "@select": "id,name,shortDescription,registrationFrom,registrationTo,singleUrl",
-        "@limit": 20,
-        "@order": "id DESC"
+        "@limit": 25,
+        "@order": "createTimestamp DESC"
     }
     try:
         resp = requests.get(api_url, params=params, headers=HEADERS, timeout=25)
@@ -231,21 +231,22 @@ def salvar_no_supabase(lista_editais):
     endpoint = f"{SUPABASE_URL}/rest/v1/editais?on_conflict=chave_unica"
     headers = {
         "apikey": SUPABASE_KEY,
-        "Authorization": f"Bearer {SUPABASE_KEY}",
         "Content-Type": "application/json",
         "Prefer": "resolution=ignore-duplicates"
     }
+    if not SUPABASE_KEY.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {SUPABASE_KEY}"
 
     resp = requests.post(endpoint, json=payload, headers=headers, timeout=30)
-    print(f"Status Supabase: {resp.status_code} | Total processado: {len(payload)}")
+    print(f"Status Supabase: {resp.status_code} | Total enviado: {len(payload)}")
     if resp.status_code >= 400:
         print("Detalhe:", resp.text)
 
 
 if __name__ == "__main__":
     print("Iniciando varredura Editais Hunter...")
-    todos = []
-    todos.extend(coletar_edital_cultural())
-    todos.extend(coletar_mapa_cultura())
-    todos.extend(coletar_fcc_sc())
-    salvar_no_supabase(todos)
+    ec = coletar_edital_cultural()
+    mc = coletar_mapa_cultura()
+    fcc = coletar_fcc_sc()
+    print(f"Coletados -> Edital Cultural: {len(ec)} | Mapa da Cultura: {len(mc)} | FCC SC: {len(fcc)}")
+    salvar_no_supabase(ec + mc + fcc)

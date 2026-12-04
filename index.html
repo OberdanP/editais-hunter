@@ -9,52 +9,314 @@
   <style>
     body { font-family: 'Inter', sans-serif; background-color: #09090b; color: #f4f4f5; }
     .mono { font-family: 'JetBrains Mono', monospace; }
-    ::-webkit-scrollbar { width: 8px; height: 8px; }
-    ::-webkit-scrollbar-track { background: #18181b; }
-    ::-webkit-scrollbar-thumb { background: #3f3f46; border-radius: 4px; }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
 
-  <!-- Header -->
-  <header class="border-b border-zinc-800 bg-zinc-950/90 backdrop-blur sticky top-0 z-30">
+  <header class="border-b border-zinc-800 bg-zinc-950/90 sticky top-0 z-30">
     <div class="max-w-[1600px] mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
       <div class="flex items-center gap-3">
-        <div class="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold text-lg">
-          EH
-        </div>
+        <div class="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold text-lg">EH</div>
         <div>
-          <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
+          <h1 class="text-lg font-bold text-white flex items-center gap-2">
             Editais Hunter
             <span id="status-conexao" class="text-xs font-normal px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400">Iniciando...</span>
           </h1>
           <p class="text-xs text-zinc-400">Radar Inteligente de Fomento, Prêmios e Circulação Cultural</p>
         </div>
       </div>
-
-      <div class="flex items-center gap-2">
-        <button onclick="carregarEditais()" class="px-3.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm font-medium text-zinc-200 border border-zinc-700 transition flex items-center gap-2">
-          <span>↻</span> Atualizar Dados
-        </button>
-      </div>
+      <button onclick="carregarEditais()" class="px-3.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm font-medium text-zinc-200 border border-zinc-700 transition">
+        ↻ Atualizar Dados
+      </button>
     </div>
   </header>
 
   <main class="max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 flex-1 space-y-6">
-
-    <!-- KPIs -->
     <section class="grid grid-cols-2 lg:grid-cols-4 gap-4">
       <div class="bg-zinc-900/70 border border-zinc-800 rounded-xl p-4">
-        <p class="text-xs text-zinc-400 uppercase tracking-wider">Editais Mapeados</p>
+        <p class="text-xs text-zinc-400 uppercase">Editais Mapeados</p>
         <p id="kpi-total" class="text-2xl font-bold text-white mt-1 mono">0</p>
       </div>
       <div class="bg-zinc-900/70 border border-zinc-800 rounded-xl p-4">
-        <p class="text-xs text-zinc-400 uppercase tracking-wider">Prazo Urgente (&le; 15d)</p>
+        <p class="text-xs text-zinc-400 uppercase">Prazo Urgente (&le; 15d)</p>
         <p id="kpi-urgentes" class="text-2xl font-bold text-rose-400 mt-1 mono">0</p>
       </div>
       <div class="bg-zinc-900/70 border border-zinc-800 rounded-xl p-4">
-        <p class="text-xs text-zinc-400 uppercase tracking-wider">Em Produção / Inscritos</p>
+        <p class="text-xs text-zinc-400 uppercase">Em Produção / Inscritos</p>
         <p id="kpi-ativos" class="text-2xl font-bold text-amber-400 mt-1 mono">0</p>
       </div>
       <div class="bg-zinc-900/70 border border-zinc-800 rounded-xl p-4">
-        <p class="text-xs text-zinc-400 uppercase tracking
+        <p class="text-xs text-zinc-400 uppercase">Verba em Foco</p>
+        <p id="kpi-verba" class="text-2xl font-bold text-emerald-400 mt-1 mono">R$ 0</p>
+      </div>
+    </section>
+
+    <section class="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+      <div class="lg:col-span-2">
+        <label class="block text-[11px] text-zinc-400 uppercase mb-1">Buscar Edital / Órgão / Cidade</label>
+        <input id="filtro-busca" type="text" oninput="aplicarFiltros()" placeholder="Ex: Música, Gaspar, FCC, PNAB..." class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500" />
+      </div>
+      <div>
+        <label class="block text-[11px] text-zinc-400 uppercase mb-1">Abrangência</label>
+        <select id="filtro-escopo" onchange="aplicarFiltros()" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white">
+          <option value="">Todas</option>
+          <option value="Nacional">Nacional</option>
+          <option value="Estadual">Estadual</option>
+          <option value="Municipal">Municipal</option>
+        </select>
+      </div>
+      <div>
+        <label class="block text-[11px] text-zinc-400 uppercase mb-1">Exige Residência?</label>
+        <select id="filtro-residencia" onchange="aplicarFiltros()" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white">
+          <option value="">Todos</option>
+          <option value="Não">Não (Aberto p/ fora)</option>
+          <option value="Sim">Sim (Local)</option>
+        </select>
+      </div>
+      <div>
+        <label class="block text-[11px] text-zinc-400 uppercase mb-1">Proponente</label>
+        <select id="filtro-proponente" onchange="aplicarFiltros()" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white">
+          <option value="">Todos</option>
+          <option value="PF">Pessoa Física (PF)</option>
+          <option value="MEI">MEI</option>
+          <option value="PJ">Empresa / Associação (PJ)</option>
+        </select>
+      </div>
+      <div>
+        <label class="block text-[11px] text-zinc-400 uppercase mb-1">Status</label>
+        <select id="filtro-status" onchange="aplicarFiltros()" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white">
+          <option value="">Todos (Exceto Descartados)</option>
+          <option value="Novo">Novo</option>
+          <option value="Viabilidade OK">Viabilidade OK</option>
+          <option value="Em Redação">Em Redação</option>
+          <option value="Inscrito">Inscrito</option>
+          <option value="Descartado">Descartado</option>
+          <option value="TODOS">Mostrar Tudo</option>
+        </select>
+      </div>
+    </section>
+
+    <section class="bg-zinc-900/50 border border-zinc-800 rounded-xl overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="border-b border-zinc-800 bg-zinc-950/80 text-[11px] uppercase text-zinc-400">
+              <th class="py-3 px-4">Status</th>
+              <th class="py-3 px-4 min-w-[260px]">Nome do Edital</th>
+              <th class="py-3 px-4">Órgão</th>
+              <th class="py-3 px-4">Área Cultural</th>
+              <th class="py-3 px-4">Abrangência / Local</th>
+              <th class="py-3 px-4">Residência</th>
+              <th class="py-3 px-4">Proponente</th>
+              <th class="py-3 px-4">Mecanismo</th>
+              <th class="py-3 px-4">Valor / Projeto</th>
+              <th class="py-3 px-4">Inscrição / Prazo</th>
+              <th class="py-3 px-4">Execução</th>
+              <th class="py-3 px-4 text-right">Ações</th>
+            </tr>
+          </thead>
+          <tbody id="tabela-corpo" class="divide-y divide-zinc-800/70 text-sm">
+            <tr><td colspan="12" class="py-12 text-center text-zinc-500">Carregando editais do banco de dados...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <div id="modal-detalhes" class="fixed inset-0 bg-black/75 hidden z-50 flex justify-end">
+    <div class="bg-zinc-950 border-l border-zinc-800 w-full max-w-xl h-full flex flex-col p-6 overflow-y-auto">
+      <div class="flex items-start justify-between gap-4 border-b border-zinc-800 pb-4">
+        <div>
+          <span id="modal-orgao" class="text-xs text-emerald-400 font-medium uppercase"></span>
+          <h2 id="modal-titulo" class="text-lg font-bold text-white mt-1"></h2>
+        </div>
+        <button onclick="fecharModal()" class="text-zinc-400 hover:text-white text-xl px-2">&times;</button>
+      </div>
+      <div class="py-4 space-y-5 flex-1">
+        <a id="modal-link" href="#" target="_blank" rel="noopener noreferrer" class="inline-block px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">
+          Abrir Página / Edital Oficial ↗
+        </a>
+        <div>
+          <label class="block text-xs uppercase text-zinc-400 mb-2 font-semibold">Ideias de Projeto & Anotações</label>
+          <textarea id="modal-notas" rows="5" class="w-full bg-zinc-900 border border-zinc-800 rounded-lg p-3 text-sm text-zinc-100"></textarea>
+        </div>
+        <div>
+          <label class="block text-xs uppercase text-zinc-400 mb-2 font-semibold">Checklist de Documentos</label>
+          <div class="flex gap-2 mb-3">
+            <input id="novo-item-check" type="text" placeholder="Ex: Certidão Negativa..." onkeypress="if(event.key==='Enter') adicionarCheck()" class="flex-1 bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-1.5 text-sm text-white" />
+            <button onclick="adicionarCheck()" class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-white">+ Adicionar</button>
+          </div>
+          <ul id="lista-checklist" class="space-y-2"></ul>
+        </div>
+      </div>
+      <div class="border-t border-zinc-800 pt-4 flex justify-end gap-3">
+        <button onclick="fecharModal()" class="px-4 py-2 rounded-lg bg-zinc-800 text-sm text-zinc-300">Cancelar</button>
+        <button id="btn-salvar-modal" onclick="salvarDetalhes()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-sm font-semibold text-white">Salvar</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'https://tmzcbdhmujqoiuhpcfoc.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_risyeH4kM1CUEVQU2cREZg__nIU6VhR';
+    let todosEditais = [], editalAtualId = null, checklistAtual = [];
+
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+    async function carregarEditais() {
+      const badge = document.getElementById('status-conexao');
+      badge.textContent = 'Sincronizando...';
+      badge.className = 'text-xs font-normal px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20';
+      try {
+        const resp = await fetch(`${SUPABASE_URL}/rest/v1/editais?select=*&order=prazo_inscricao.asc.nullslast`, {
+          headers: { 'apikey': SUPABASE_KEY, 'Content-Type': 'application/json' }
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+        todosEditais = await resp.json();
+        badge.textContent = 'Online • Sincronizado';
+        badge.className = 'text-xs font-normal px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20';
+        aplicarFiltros();
+      } catch (err) {
+        badge.textContent = 'Erro de conexão';
+        badge.className = 'text-xs font-normal px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/20';
+        document.getElementById('tabela-corpo').innerHTML = `<tr><td colspan="12" class="py-12 text-center text-rose-400 text-xs">Erro: ${esc(err.message)}</td></tr>`;
+      }
+    }
+
+    function diasRestantes(d) {
+      if (!d) return null;
+      const h = new Date(); h.setHours(0,0,0,0);
+      const [a, m, dia] = d.split('-').map(Number);
+      return Math.ceil((new Date(a, m - 1, dia) - h) / 86400000);
+    }
+
+    function aplicarFiltros() {
+      const busca = document.getElementById('filtro-busca').value.toLowerCase();
+      const escopo = document.getElementById('filtro-escopo').value;
+      const res = document.getElementById('filtro-residencia').value;
+      const prop = document.getElementById('filtro-proponente').value;
+      const st = document.getElementById('filtro-status').value;
+
+      const filtrados = todosEditais.filter(e => {
+        if (st === '' && e.status === 'Descartado') return false;
+        if (st && st !== 'TODOS' && e.status !== st) return false;
+        if (escopo && (e.escopo || '') !== escopo) return false;
+        if (res && !(e.exige_residencia || '').toLowerCase().startsWith(res.toLowerCase())) return false;
+        if (prop && !(e.proponente || '').toUpperCase().includes(prop)) return false;
+        if (busca && !`${e.nome} ${e.orgao} ${e.area_cultural} ${e.localidade} ${e.mecanismo}`.toLowerCase().includes(busca)) return false;
+        return true;
+      });
+
+      document.getElementById('kpi-total').textContent = filtrados.length;
+      let urg = 0, ati = 0, verba = 0;
+      filtrados.forEach(e => {
+        const d = diasRestantes(e.prazo_inscricao);
+        if (d !== null && d >= 0 && d <= 15 && e.status !== 'Descartado') urg++;
+        if (['Viabilidade OK', 'Em Redação', 'Inscrito'].includes(e.status)) { ati++; verba += Number(e.valor_projeto || 0); }
+      });
+      document.getElementById('kpi-urgentes').textContent = urg;
+      document.getElementById('kpi-ativos').textContent = ati;
+      document.getElementById('kpi-verba').textContent = verba.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
+
+      const tbody = document.getElementById('tabela-corpo');
+      if (!filtrados.length) {
+        tbody.innerHTML = `<tr><td colspan="12" class="py-12 text-center text-zinc-400">Banco conectado, mas nenhum edital encontrado. Rode o robô na aba <b>Actions</b> do GitHub!</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = filtrados.map(e => {
+        const d = diasRestantes(e.prazo_inscricao);
+        const prazoTag = d === null ? '<span class="text-xs text-zinc-500">Sem data</span>'
+          : d < 0 ? '<span class="px-2 py-0.5 rounded text-[11px] bg-zinc-800 text-zinc-400">Encerrado</span>'
+          : d <= 10 ? `<span class="px-2 py-0.5 rounded text-[11px] bg-rose-500/20 text-rose-300 font-semibold">${d}d restantes</span>`
+          : `<span class="px-2 py-0.5 rounded text-[11px] bg-emerald-500/15 text-emerald-300">${d}d restantes</span>`;
+        const val = Number(e.valor_projeto || 0) > 0 ? Number(e.valor_projeto).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 }) : 'Ver edital';
+        const dtFmt = e.prazo_inscricao ? e.prazo_inscricao.split('-').reverse().join('/') : 'A definir';
+        return `<tr class="hover:bg-zinc-900/90">
+          <td class="py-3 px-4"><select onchange="atualizarStatus(${e.id}, this.value)" class="text-xs rounded-lg px-2 py-1 border border-zinc-700 bg-zinc-950 text-zinc-200">
+            ${['Novo','Viabilidade OK','Em Redação','Inscrito','Descartado'].map(s => `<option value="${s}" ${e.status===s?'selected':''}>${s}</option>`).join('')}
+          </select></td>
+          <td class="py-3 px-4"><button onclick="abrirModal(${e.id})" class="text-left font-medium text-white hover:text-emerald-400">${esc(e.nome)}</button></td>
+          <td class="py-3 px-4 text-zinc-300 text-xs">${esc(e.orgao) || '-'}</td>
+          <td class="py-3 px-4"><span class="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 text-xs">${esc(e.area_cultural) || 'Cultura Geral'}</span></td>
+          <td class="py-3 px-4 text-xs"><div class="text-zinc-200">${esc(e.escopo) || '-'}</div><div class="text-zinc-400">${esc(e.localidade) || ''}</div></td>
+          <td class="py-3 px-4 text-xs text-zinc-300">${esc(e.exige_residencia) || '-'}</td>
+          <td class="py-3 px-4 text-xs mono text-zinc-300">${esc(e.proponente) || '-'}</td>
+          <td class="py-3 px-4 text-xs text-zinc-300">${esc(e.mecanismo) || '-'}</td>
+          <td class="py-3 px-4 text-xs mono font-semibold text-emerald-400">${val}</td>
+          <td class="py-3 px-4 text-xs"><div class="mono text-zinc-200 mb-1">${dtFmt}</div>${prazoTag}</td>
+          <td class="py-3 px-4 text-xs text-zinc-400">${esc(e.tempo_execucao) || '-'}</td>
+          <td class="py-3 px-4 text-right whitespace-nowrap space-x-1">
+            <button onclick="abrirModal(${e.id})" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs">📝</button>
+            ${e.link_oficial ? `<a href="${esc(e.link_oficial)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-zinc-800 hover:bg-emerald-600 text-xs inline-block">↗</a>` : ''}
+          </td>
+        </tr>`;
+      }).join('');
+    }
+
+    async function atualizarStatus(id, status) {
+      const item = todosEditais.find(x => x.id === id);
+      if (item) item.status = status;
+      aplicarFiltros();
+      await fetch(`${SUPABASE_URL}/rest/v1/editais?id=eq.${id}`, {
+        method: 'PATCH',
+        headers: { 'apikey': SUPABASE_KEY, 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+        body: JSON.stringify({ status })
+      });
+    }
+
+    function abrirModal(id) {
+      const item = todosEditais.find(x => x.id === id);
+      if (!item) return;
+      editalAtualId = id;
+      document.getElementById('modal-orgao').textContent = `${item.orgao || ''} • ${item.localidade || ''}`;
+      document.getElementById('modal-titulo').textContent = item.nome;
+      document.getElementById('modal-notas').value = item.notas || '';
+      const lk = document.getElementById('modal-link');
+      lk.href = item.link_oficial || '#'; lk.style.display = item.link_oficial ? 'inline-block' : 'none';
+      checklistAtual = Array.isArray(item.checklist) ? JSON.parse(JSON.stringify(item.checklist)) : [];
+      renderChecklist();
+      document.getElementById('modal-detalhes').classList.remove('hidden');
+    }
+
+    function fecharModal() { document.getElementById('modal-detalhes').classList.add('hidden'); editalAtualId = null; }
+
+    function renderChecklist() {
+      const ul = document.getElementById('lista-checklist');
+      ul.innerHTML = checklistAtual.length ? checklistAtual.map((c, i) => `
+        <li class="flex items-center justify-between bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-sm">
+          <label class="flex items-center gap-2 cursor-pointer flex-1">
+            <input type="checkbox" ${c.feito?'checked':''} onchange="checklistAtual[${i}].feito=!checklistAtual[${i}].feito;renderChecklist()" class="accent-emerald-500" />
+            <span class="${c.feito?'line-through text-zinc-500':'text-zinc-200'}">${esc(c.texto)}</span>
+          </label>
+          <button onclick="checklistAtual.splice(${i},1);renderChecklist()" class="text-zinc-500 hover:text-rose-400 text-xs">&times;</button>
+        </li>`).join('') : '<li class="text-xs text-zinc-500 italic">Nenhum documento adicionado.</li>';
+    }
+
+    function adicionarCheck() {
+      const inp = document.getElementById('novo-item-check');
+      if (!inp.value.trim()) return;
+      checklistAtual.push({ texto: inp.value.trim(), feito: false });
+      inp.value = ''; renderChecklist();
+    }
+
+    async function salvarDetalhes() {
+      if (!editalAtualId) return;
+      const btn = document.getElementById('btn-salvar-modal'); btn.textContent = 'Salvando...';
+      const notas = document.getElementById('modal-notas').value;
+      const resp = await fetch(`${SUPABASE_URL}/rest/v1/editais?id=eq.${editalAtualId}`, {
+        method: 'PATCH',
+        headers: { 'apikey': SUPABASE_KEY, 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+        body: JSON.stringify({ notas, checklist: checklistAtual })
+      });
+      btn.textContent = 'Salvar';
+      if (resp.ok) {
+        const item = todosEditais.find(x => x.id === editalAtualId);
+        if (item) { item.notas = notas; item.checklist = checklistAtual; }
+        fecharModal();
+      } else alert('Erro ao salvar.');
+    }
+
+    carregarEditais();
+  </script>
+</body>
+</html>

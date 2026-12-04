@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Editais Hunter — Radar Cultural</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
   <style>
     body { font-family: 'Inter', sans-serif; background-color: #09090b; color: #f4f4f5; }
@@ -27,7 +26,7 @@
         <div>
           <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
             Editais Hunter
-            <span id="status-conexao" class="text-xs font-normal px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400">Conectando...</span>
+            <span id="status-conexao" class="text-xs font-normal px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400">Iniciando...</span>
           </h1>
           <p class="text-xs text-zinc-400">Radar Inteligente de Fomento, Prêmios e Circulação Cultural</p>
         </div>
@@ -197,33 +196,50 @@
   <script>
     const SUPABASE_URL = 'https://tmzcbdhmuiqoiuhpcfoc.supabase.co';
     const SUPABASE_KEY = 'sb_publishable_risyeH4kM1CUEVQU2cREZg__nIU6VhR';
-    const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
     let todosEditais = [];
     let editalAtualId = null;
     let checklistAtual = [];
+
+    function esc(str) {
+      return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
 
     async function carregarEditais() {
       const badge = document.getElementById('status-conexao');
       badge.textContent = 'Sincronizando...';
       badge.className = 'text-xs font-normal px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20';
 
-      const { data, error } = await db
-        .from('editais')
-        .select('*')
-        .order('prazo_inscricao', { ascending: true, nullsFirst: false });
+      try {
+        const resp = await fetch(`${SUPABASE_URL}/rest/v1/editais?select=*&order=prazo_inscricao.asc.nullslast`, {
+          method: 'GET',
+          headers: {
+            'apikey': SUPABASE_KEY,
+            'Content-Type': 'application/json'
+          }
+        });
 
-      if (error) {
-        console.error(error);
+        if (!resp.ok) {
+          const errTxt = await resp.text();
+          throw new Error(`HTTP ${resp.status}: ${errTxt}`);
+        }
+
+        const data = await resp.json();
+        todosEditais = Array.isArray(data) ? data : [];
+        badge.textContent = 'Online • Sincronizado';
+        badge.className = 'text-xs font-normal px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20';
+        aplicarFiltros();
+      } catch (err) {
+        console.error('Erro ao carregar:', err);
         badge.textContent = 'Erro de conexão';
         badge.className = 'text-xs font-normal px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/20';
-        return;
+        document.getElementById('tabela-corpo').innerHTML = `
+          <tr>
+            <td colspan="12" class="py-12 text-center text-rose-400 text-xs">
+              Falha ao conectar no banco: ${esc(err.message)}
+            </td>
+          </tr>`;
       }
-
-      todosEditais = data || [];
-      badge.textContent = 'Online • Sincronizado';
-      badge.className = 'text-xs font-normal px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20';
-      aplicarFiltros();
     }
 
     function calcularDiasRestantes(dataStr) {
@@ -244,7 +260,25 @@
     function formatarData(dataStr) {
       if (!dataStr) return 'A definir';
       const [ano, mes, dia] = dataStr.split('-');
-      return `${dia}/${mes}/${ano}`; }  function aplicarFiltros() { const busca = document.getElementById('filtro-busca').value.toLowerCase(); const escopo = document.getElementById('filtro-escopo').value; const residencia = document.getElementById('filtro-residencia').value; const proponente = document.getElementById('filtro-proponente').value; const status = document.getElementById('filtro-status').value;  const filtrados = todosEditais.filter(e => { if (status === '' && e.status === 'Descartado') return false; if (status && status !== 'TODOS_INCLUSIVE_DESCARTADOS' && e.status !== status) return false; if (escopo && (e.escopo \vert{}\vert{} '') !== escopo) return false; if (residencia && !(e.exige_residencia \vert{}\vert{} '').toLowerCase().startsWith(residencia.toLowerCase())) return false; if (proponente && !(e.proponente \vert{}\vert{} '').toUpperCase().includes(proponente)) return false;  if (busca) { const texto = `${e.nome} ${e.orgao}${e.area_cultural} ${e.localidade}${e.mecanismo}`.toLowerCase();
+      return `${dia}/${mes}/${ano}`;
+    }
+
+    function aplicarFiltros() {
+      const busca = document.getElementById('filtro-busca').value.toLowerCase();
+      const escopo = document.getElementById('filtro-escopo').value;
+      const residencia = document.getElementById('filtro-residencia').value;
+      const proponente = document.getElementById('filtro-proponente').value;
+      const status = document.getElementById('filtro-status').value;
+
+      const filtrados = todosEditais.filter(e => {
+        if (status === '' && e.status === 'Descartado') return false;
+        if (status && status !== 'TODOS_INCLUSIVE_DESCARTADOS' && e.status !== status) return false;
+        if (escopo && (e.escopo || '') !== escopo) return false;
+        if (residencia && !(e.exige_residencia || '').toLowerCase().startsWith(residencia.toLowerCase())) return false;
+        if (proponente && !(e.proponente || '').toUpperCase().includes(proponente)) return false;
+
+        if (busca) {
+          const texto = `${e.nome} ${e.orgao} ${e.area_cultural} ${e.localidade} ${e.mecanismo}`.toLowerCase();
           if (!texto.includes(busca)) return false;
         }
         return true;
@@ -281,7 +315,7 @@
         tbody.innerHTML = `
           <tr>
             <td colspan="12" class="py-12 text-center text-zinc-400">
-              Nenhum edital encontrado com esses filtros. Se o banco ainda estiver vazio, rode o robô na aba <b>Actions</b> do GitHub!
+              Banco conectado, mas nenhum edital encontrado com esses filtros. Se a tabela estiver vazia, confira o log do robô na aba <b>Actions</b> do GitHub!
             </td>
           </tr>`;
         return;
@@ -317,8 +351,136 @@
             </td>
             <td class="py-3 px-4">
               <button onclick="abrirModal(${e.id})" class="text-left font-medium text-white hover:text-emerald-400 transition line-clamp-2">
-                ${e.nome}
+                ${esc(e.nome)}
               </button>
             </td>
-            <td class="py-3 px-4 text-zinc-300 text-xs">${e.orgao || '-'}</td>
-            <td class="py-3 px
+            <td class="py-3 px-4 text-zinc-300 text-xs">${esc(e.orgao) || '-'}</td>
+            <td class="py-3 px-4"><span class="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 text-xs">${esc(e.area_cultural) || 'Cultura Geral'}</span></td>
+            <td class="py-3 px-4 text-xs">
+              <div class="font-medium text-zinc-200">${esc(e.escopo) || '-'}</div>
+              <div class="text-zinc-400">${esc(e.localidade) || ''}</div>
+            </td>
+            <td class="py-3 px-4 text-xs ${String(e.exige_residencia).startsWith('Não') ? 'text-emerald-400' : 'text-zinc-300'}">${esc(e.exige_residencia) || '-'}</td>
+            <td class="py-3 px-4 text-xs mono text-zinc-300">${esc(e.proponente) || '-'}</td>
+            <td class="py-3 px-4 text-xs text-zinc-300">${esc(e.mecanismo) || '-'}</td>
+            <td class="py-3 px-4 text-xs mono font-semibold text-emerald-400">${formatarMoeda(e.valor_projeto)}</td>
+            <td class="py-3 px-4 text-xs">
+              <div class="mono text-zinc-200 mb-1">${formatarData(e.prazo_inscricao)}</div>
+              ${badgePrazo}
+            </td>
+            <td class="py-3 px-4 text-xs text-zinc-400">${esc(e.tempo_execucao) || '-'}</td>
+            <td class="py-3 px-4 text-right whitespace-nowrap space-x-1">
+              <button onclick="abrirModal(${e.id})" title="Notas e Checklist" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200">📝</button>
+              ${e.link_oficial ? `<a href="${esc(e.link_oficial)}" target="_blank" rel="noopener noreferrer" title="Abrir Edital" class="px-2 py-1 rounded bg-zinc-800 hover:bg-emerald-600 text-xs text-zinc-200 hover:text-white inline-block">↗</a>` : ''}
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function atualizarStatus(id, novoStatus) {
+      const item = todosEditais.find(x => x.id === id);
+      if (item) item.status = novoStatus;
+      aplicarFiltros();
+
+      await fetch(`${SUPABASE_URL}/rest/v1/editais?id=eq.${id}`, {
+        method: 'PATCH',
+        headers: {
+          'apikey': SUPABASE_KEY,
+          'Content-Type': 'application/json',
+          'Prefer': 'return=minimal'
+        },
+        body: JSON.stringify({ status: novoStatus })
+      });
+    }
+
+    function abrirModal(id) {
+      const item = todosEditais.find(x => x.id === id);
+      if (!item) return;
+      editalAtualId = id;
+      document.getElementById('modal-orgao').textContent = `${item.orgao || ''} • ${item.localidade || ''}`;
+      document.getElementById('modal-titulo').textContent = item.nome;
+      document.getElementById('modal-notas').value = item.notas || '';
+      const linkEl = document.getElementById('modal-link');
+      linkEl.href = item.link_oficial || '#';
+      linkEl.style.display = item.link_oficial ? 'inline-block' : 'none';
+
+      checklistAtual = Array.isArray(item.checklist) ? JSON.parse(JSON.stringify(item.checklist)) : [];
+      renderizarChecklist();
+      document.getElementById('modal-detalhes').classList.remove('hidden');
+    }
+
+    function fecharModal() {
+      document.getElementById('modal-detalhes').classList.add('hidden');
+      editalAtualId = null;
+    }
+
+    function renderizarChecklist() {
+      const ul = document.getElementById('lista-checklist');
+      if (checklistAtual.length === 0) {
+        ul.innerHTML = `<li class="text-xs text-zinc-500 italic">Nenhum documento adicionado ainda.</li>`;
+        return;
+      }
+      ul.innerHTML = checklistAtual.map((c, idx) => `
+        <li class="flex items-center justify-between bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-sm">
+          <label class="flex items-center gap-2.5 cursor-pointer flex-1">
+            <input type="checkbox" ${c.feito ? 'checked' : ''} onchange="toggleCheck(${idx})" class="accent-emerald-500 w-4 h-4" />
+            <span class="${c.feito ? 'line-through text-zinc-500' : 'text-zinc-200'}">${esc(c.texto)}</span>
+          </label>
+          <button onclick="removerCheck(${idx})" class="text-zinc-500 hover:text-rose-400 text-xs px-1">&times;</button>
+        </li>
+      `).join('');
+    }
+
+    function adicionarCheck() {
+      const input = document.getElementById('novo-item-check');
+      const texto = input.value.trim();
+      if (!texto) return;
+      checklistAtual.push({ texto, feito: false });
+      input.value = '';
+      renderizarChecklist();
+    }
+
+    function toggleCheck(idx) {
+      checklistAtual[idx].feito = !checklistAtual[idx].feito;
+      renderizarChecklist();
+    }
+
+    function removerCheck(idx) {
+      checklistAtual.splice(idx, 1);
+      renderizarChecklist();
+    }
+
+    async function salvarDetalhes() {
+      if (!editalAtualId) return;
+      const btn = document.getElementById('btn-salvar-modal');
+      btn.textContent = 'Salvando...';
+
+      const notas = document.getElementById('modal-notas').value;
+      const resp = await fetch(`${SUPABASE_URL}/rest/v1/editais?id=eq.${editalAtualId}`, {
+        method: 'PATCH',
+        headers: {
+          'apikey': SUPABASE_KEY,
+          'Content-Type': 'application/json',
+          'Prefer': 'return=minimal'
+        },
+        body: JSON.stringify({ notas, checklist: checklistAtual })
+      });
+
+      btn.textContent = 'Salvar Alterações';
+      if (resp.ok) {
+        const item = todosEditais.find(x => x.id === editalAtualId);
+        if (item) {
+          item.notas = notas;
+          item.checklist = checklistAtual;
+        }
+        fecharModal();
+      } else {
+        alert('Erro ao salvar alterações.');
+      }
+    }
+
+    carregarEditais();
+  </script>
+</body>
+</html>

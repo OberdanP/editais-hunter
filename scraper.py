@@ -4,10 +4,11 @@ import ssl
 import smtplib
 import hashlib
 import xml.etree.ElementTree as ET
+from urllib.parse import quote
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.utils import parsedate_to_datetime
-from datetime import datetime
+from datetime import datetime, timedelta
 import requests
 from bs4 import BeautifulSoup
 
@@ -36,7 +37,8 @@ MESES_PT = {
 TERMOS_EDITAL = [
     "edital", "chamamento", "prêmio", "premio", "seleção pública", "selecao publica",
     "fomento", "pnab", "aldir blanc", "rouanet", "ocupação", "ocupacao",
-    "festival", "bolsa", "circulação", "circulacao", "credenciamento", "profice", "fac rs", "procultura"
+    "festival", "bolsa", "circulação", "circulacao", "credenciamento",
+    "profice", "fac rs", "procultura", "elisabete anderle", "fluxo contínuo", "fluxo continuo"
 ]
 
 CIDADES_SC = [
@@ -57,23 +59,27 @@ CIDADES_RS = [
 
 
 def gerar_chave(texto: str) -> str:
-    return hashlib.md5(texto.strip().lower().encode("utf-8")).hexdigest()[:16]
+    limpo = re.sub(r"[^a-z0-9]", "", texto.lower())
+    return hashlib.md5(limpo.encode("utf-8")).hexdigest()[:16]
 
 
 def eh_edital_vigente(titulo: str, texto: str, prazo_iso, pub_ano=None) -> bool:
+    tit_low = titulo.lower()
     base = f"{titulo} {texto[:2500]}".lower()
 
     bloqueados = [
         "como escrever", "dicas para", "o que é", "entenda como", "guia completo",
-        "resultado final", "homologação", "homologacao", "errata", "ata de reunião",
-        "lista de habilitados", "lista de inscritos", "prestação de contas"
+        "resultado final", "homologação", "homologacao", "ata de reunião",
+        "lista de habilitados", "lista de inscritos", "prestação de contas",
+        "inabilitados", "suplentes"
     ]
-    if any(b in titulo.lower() for b in bloqueados):
+    if any(b in tit_low for b in bloqueados):
         return False
 
     if not any(t in base for t in TERMOS_EDITAL):
         return False
 
+    # 1. Se tem data explícita de encerramento, exige que seja hoje ou futura
     if prazo_iso:
         try:
             dt_prazo = datetime.strptime(prazo_iso, "%Y-%m-%d").date()
@@ -81,11 +87,13 @@ def eh_edital_vigente(titulo: str, texto: str, prazo_iso, pub_ano=None) -> bool:
         except ValueError:
             pass
 
+    # 2. Bloqueia editais cuja edição no título seja de anos anteriores a 2026
     anos_antigos = [str(a) for a in range(2018, ANO_MINIMO)]
-    if any(ant in base for ant in anos_antigos):
+    if any(ant in tit_low for ant in anos_antigos) and not any(v in tit_low for v in ["2026", "2027"]):
         return False
 
-    if any(v in base for v in ["2026", "2027"]):
+    # 3. Aceita editais de 2026/2027, publicados em >= 2026, ou de fluxo contínuo
+    if any(v in base for v in ["2026", "2027", "fluxo contínuo", "fluxo continuo", "inscrições abertas", "inscricoes abertas"]):
         return True
     if pub_ano and pub_ano >= ANO_MINIMO:
         return True
@@ -102,7 +110,7 @@ def limpar_nome_edital(titulo: str) -> str:
         r"^(governo|prefeitura|ministério|minc|fcc|funarte|sedac|seec)\s+(lança|abre|publica|divulga)\s+(o|a|os|as)?\s*"
     ]
     for p in prefixos:
-        novo = re.sub(p, "", t, flags=re.IGNORECASE).strip(" :-–—")
+        novo = re.sub(p, "", t, flags=re.IGNORECASE).strip(" :-–—|")
         if len(novo) >= 15:
             t = novo
     return (t[0].upper() + t[1:])[:220] if t else titulo[:220]
@@ -176,6 +184,8 @@ def extrair_prazo_inscricao(texto: str):
 
 def extrair_tempo_execucao(texto: str) -> str:
     t = texto.lower()
+    if "fluxo contínuo" in t or "fluxo continuo" in t:
+        return "Fluxo contínuo"
     m = re.search(
         r"(?:execu[çc][ãa]o|realiza[çc][ãa]o|vig[êe]ncia|dura[çc][ãa]o|executar).{0,60}?(\d{1,3}\s*(?:meses|m[êe]s|dias|anos?))",
         t
@@ -279,6 +289,7 @@ def coletar_edital_cultural():
         ("https://editalcultural.com.br/editais-sc/feed/", "Edital Cultural (SC)"),
         ("https://editalcultural.com.br/editais-pr/feed/", "Edital Cultural (PR)"),
         ("https://editalcultural.com.br/editais-rs/feed/", "Edital Cultural (RS)"),
+        ("https://editalcultural.com.br/editais-nacionais/feed/", "Edital Cultural (Nacional)"),
         ("https://editalcultural.com.br/category/musica/feed/", "Edital Cultural (Música)"),
         ("https://editalcultural.com.br/feed/", "Edital Cultural")
     ]
@@ -290,7 +301,7 @@ def coletar_edital_cultural():
             if resp.status_code != 200:
                 continue
             root = ET.fromstring(resp.content)
-            for item in root.findall(".//item")[:15]:
+            for item in root.findall(".//item")[:20]:
                 titulo = (item.findtext("title") or "").strip()
                 link_post = (item.findtext("link") or "").strip()
                 pub_str = (item.findtext("pubDate") or "").strip()
@@ -303,11 +314,9 @@ def coletar_edital_cultural():
 
                 content_el = item.find("content:encoded", ns)
                 html_corpo = content_el.text if (content_el is not None and content_el.text) else (item.findtext("description") or "")
-
                 soup = BeautifulSoup(html_corpo, "html.parser")
                 texto_limpo = soup.get_text(" ", strip=True)
 
-                # Entra na página do post se o resumo do RSS não trouxer o valor ou prazo
                 if link_post and (extrair_valor_projeto(texto_limpo) == 0 or extrair_prazo_inscricao(texto_limpo) is None):
                     try:
                         r_post = requests.get(link_post, headers=HEADERS, timeout=8)
@@ -334,100 +343,93 @@ def coletar_edital_cultural():
     return resultados
 
 
-def coletar_portais_sul_e_nacionais():
+def coletar_diarios_oficiais_sul():
+    """Consulta a API aberta Querido Diário para editais culturais publicados nos Diários Oficiais de SC, PR e RS."""
     resultados = []
-    fontes = [
-        ("https://www.cultura.sc.gov.br/editais", "Fundação Catarinense de Cultura (FCC)", "Estadual", "Santa Catarina - SC"),
-        ("https://www.gaspar.sc.gov.br/editais/", "Prefeitura de Gaspar - SC", "Municipal", "Gaspar - SC"),
-        ("https://www.fcblu.com.br/editais", "Fundação Cultural de Blumenau", "Municipal", "Blumenau - SC"),
-        ("https://fundacaocultural.itajai.sc.gov.br/editais", "Fundação Cultural de Itajaí", "Municipal", "Itajaí - SC"),
-        ("https://www.brusque.sc.gov.br/editais", "Prefeitura de Brusque - SC", "Municipal", "Brusque - SC"),
-        ("https://culturabc.com.br/editais/", "Fundação Cultural de Balneário Camboriú", "Municipal", "Balneário Camboriú - SC"),
-        ("https://www.joinville.sc.gov.br/edital/", "Prefeitura de Joinville - SC", "Municipal", "Joinville - SC"),
-        ("https://www.cultura.pr.gov.br/Pagina/Editais", "Secretaria da Cultura do Paraná (SEEC-PR)", "Estadual", "Paraná - PR"),
-        ("https://www.fundacaoculturaldecuritiba.com.br/editais/", "Fundação Cultural de Curitiba", "Municipal", "Curitiba - PR"),
-        ("https://cultura.rs.gov.br/editais", "Secretaria da Cultura do RS (SEDAC)", "Estadual", "Rio Grande do Sul - RS"),
-        ("https://www.procultura.rs.gov.br/", "Pró-Cultura RS", "Estadual", "Rio Grande do Sul - RS"),
-        ("https://www.gov.br/cultura/pt-br/assuntos/editais", "Ministério da Cultura (MinC)", "Nacional", "Brasil"),
-        ("https://www.gov.br/funarte/pt-br/editais-1", "Funarte / MinC", "Nacional", "Brasil")
-    ]
-    for url_lista, orgao, escopo, local in fontes:
-        try:
-            resp = requests.get(url_lista, headers=HEADERS, timeout=12)
-            if resp.status_code != 200:
+    desde = (HOJE - timedelta(days=45)).strftime("%Y-%m-%d")
+    url_api = "https://queridodiario.ok.org.br/api/gazettes"
+    params = {
+        "querystring": '"edital" "cultura"',
+        "published_since": desde,
+        "size": 30
+    }
+    try:
+        resp = requests.get(url_api, params=params, headers=HEADERS, timeout=18)
+        if resp.status_code != 200:
+            return resultados
+        dados = resp.json()
+        for gaz in dados.get("gazettes", []):
+            uf = (gaz.get("state_code") or "").upper()
+            if uf not in ["SC", "PR", "RS"]:
                 continue
-            soup = BeautifulSoup(resp.text, "html.parser")
-            vistos = set()
-            for a in soup.select("a[href]"):
-                titulo = re.sub(r"\s+", " ", a.get_text(strip=True))
-                href = a.get("href", "")
-                if len(titulo) < 16 or href in vistos:
-                    continue
-                if not any(k in f"{titulo} {href}".lower() for k in ["edital", "chamamento", "premio", "prêmio", "pnab", "cultura", "selecao", "seleção", "profice", "fac"]):
-                    continue
-                if href.startswith("/"):
-                    base_dom = "/".join(url_lista.split("/")[:3])
-                    href = f"{base_dom}{href}"
-                if not href.startswith("http"):
-                    continue
-                vistos.add(href)
+            cidade = (gaz.get("territory_name") or "").strip()
+            excerpts = " ".join(gaz.get("excerpts") or [])
+            excerpts_limpo = BeautifulSoup(excerpts, "html.parser").get_text(" ", strip=True)
+            link_pdf = gaz.get("url") or ""
 
-                texto_interno = titulo
-                try:
-                    r_int = requests.get(href, headers=HEADERS, timeout=6)
-                    if r_int.status_code == 200 and "text/html" in r_int.headers.get("Content-Type", ""):
-                        s_int = BeautifulSoup(r_int.text, "html.parser")
-                        corpo = s_int.select_one("#content-core, main, article, .conteudo, .content") or s_int
-                        texto_interno = corpo.get_text(" ", strip=True)[:5000]
-                except Exception:
-                    pass
+            # Extrai o número/título do edital dentro do trecho do Diário Oficial
+            m_tit = re.search(r"(edital\s+(?:de\s+chamamento\s+p[úu]blico\s+)?n[º°o\.]?\s*[\d\./-]+[^\.\n]{10,120})", excerpts_limpo, flags=re.IGNORECASE)
+            titulo_ed = m_tit.group(1).strip() if m_tit else f"Edital Cultural — Prefeitura de {cidade}/{uf}"
 
-                reg = montar_registro(titulo, texto_interno, href, orgao, escopo, local)
-                if reg:
-                    resultados.append(reg)
-                if len(vistos) >= 6:
-                    break
-        except Exception as e:
-            print(f"Aviso portal {orgao}: {e}")
+            reg = montar_registro(
+                titulo_ed,
+                f"{cidade} {uf} {excerpts_limpo}",
+                link_pdf,
+                f"Diário Oficial • {cidade} - {uf}",
+                escopo_f="Municipal",
+                local_f=f"{cidade} - {uf}",
+                pub_ano=HOJE.year
+            )
+            if reg:
+                resultados.append(reg)
+    except Exception as e:
+        print(f"Aviso Diários Oficiais: {e}")
     return resultados
 
 
-def coletar_mapas_culturais():
+def coletar_plataformas_oficiais_indexadas():
+    """Busca oportunidades publicadas diretamente nos domínios oficiais (Prosas, Mapas Culturais, Gov.br, FCC, SEEC-PR, SEDAC-RS, Itaú Cultural)."""
     resultados = []
-    apis = [
-        ("https://mapascultura.sc.gov.br/api/opportunity/find", "Mapa Cultural SC", "Estadual", "Santa Catarina - SC"),
-        ("https://mapas.cultura.gov.br/api/opportunity/find", "Mapa da Cultura / MinC", None, None)
+    consultas = [
+        ('site:prosas.com.br (edital OR prêmio OR cultura OR música) 2026', "Plataforma Prosas", None, None),
+        ('site:mapas.cultura.gov.br/oportunidade (edital OR prêmio OR fomento) 2026', "Mapa da Cultura / MinC", "Nacional", "Brasil"),
+        ('site:mapascultura.sc.gov.br/oportunidade (edital OR prêmio OR fomento) 2026', "Mapa Cultural SC", "Estadual", "Santa Catarina - SC"),
+        ('site:cultura.sc.gov.br (edital OR prêmio OR pnab) 2026', "Fundação Catarinense de Cultura (FCC)", "Estadual", "Santa Catarina - SC"),
+        ('site:cultura.pr.gov.br (edital OR profice OR pnab) 2026', "Secretaria da Cultura do Paraná (SEEC-PR)", "Estadual", "Paraná - PR"),
+        ('site:cultura.rs.gov.br OR site:procultura.rs.gov.br (edital OR fac OR pnab) 2026', "Cultura RS / Pró-Cultura", "Estadual", "Rio Grande do Sul - RS"),
+        ('site:gov.br/cultura OR site:gov.br/funarte (edital OR prêmio OR bolsa) 2026', "MinC / Funarte", "Nacional", "Brasil"),
+        ('site:itaucultural.org.br OR site:naturamusical.com.br (edital OR rumos OR seleção) 2026', "Editais Privados / Incentivados", "Nacional", "Brasil")
     ]
-    headers_api = {**HEADERS, "Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}
-    params = {
-        "@select": "id,name,shortDescription,longDescription,registrationTo,singleUrl",
-        "@limit": 25,
-        "@order": "createTimestamp DESC"
-    }
-    for api_url, orgao, escopo_f, local_f in apis:
+
+    for query, orgao_padrao, escopo_f, local_f in consultas:
+        rss_url = f"https://news.google.com/rss/search?q={quote(query)}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
         try:
-            resp = requests.get(api_url, params=params, headers=headers_api, timeout=12)
-            if resp.status_code != 200 or not resp.text.strip().startswith("["):
+            resp = requests.get(rss_url, headers=HEADERS, timeout=15)
+            if resp.status_code != 200:
                 continue
-            for item in resp.json():
-                nome = (item.get("name") or "").strip()
-                desc = f"{item.get('shortDescription') or ''} {item.get('longDescription') or ''}"
-                if not nome:
-                    continue
+            root = ET.fromstring(resp.content)
+            for item in root.findall(".//item")[:10]:
+                titulo = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                desc_html = item.findtext("description") or ""
+                desc = BeautifulSoup(desc_html, "html.parser").get_text(" ", strip=True)
 
-                prazo_api = None
-                reg_to = item.get("registrationTo")
-                if isinstance(reg_to, dict) and reg_to.get("date"):
-                    prazo_api = reg_to["date"][:10]
-                elif isinstance(reg_to, str) and len(reg_to) >= 10:
-                    prazo_api = reg_to[:10]
+                if " - " in titulo:
+                    titulo = titulo.rsplit(" - ", 1)[0].strip()
 
-                link = item.get("singleUrl") or api_url.replace("/api/opportunity/find", f"/oportunidade/{item.get('id')}")
-                reg = montar_registro(nome, desc, link, orgao, escopo_f, local_f, prazo_api)
+                pub_str = (item.findtext("pubDate") or "").strip()
+                pub_ano = None
+                if pub_str:
+                    try:
+                        pub_ano = parsedate_to_datetime(pub_str).year
+                    except Exception:
+                        pass
+
+                reg = montar_registro(titulo, desc, link, orgao_padrao, escopo_f, local_f, pub_ano=pub_ano)
                 if reg:
                     resultados.append(reg)
         except Exception as e:
-            print(f"Aviso API {orgao}: {e}")
+            print(f"Aviso indexação ({orgao_padrao}): {e}")
     return resultados
 
 
@@ -512,8 +514,11 @@ def salvar_no_supabase(lista_editais):
     if not payload:
         return
 
-    # Limpa todos os itens não triados ("Novo") antigos antes de gravar a lista limpa de 2026/2027
-    requests.delete(f"{SUPABASE_URL}/rest/v1/editais?status=eq.Novo", headers=headers, timeout=20)
+    # Limpa apenas itens vencidos ou de anos antigos antes de gravar os novos
+    hoje_str = HOJE.strftime("%Y-%m-%d")
+    requests.delete(f"{SUPABASE_URL}/rest/v1/editais?status=eq.Novo&prazo_inscricao=lt.{hoje_str}", headers=headers, timeout=15)
+    for ano_velho in range(2018, ANO_MINIMO):
+        requests.delete(f"{SUPABASE_URL}/rest/v1/editais?status=eq.Novo&nome=ilike.*{ano_velho}*", headers=headers, timeout=15)
 
     existentes = set()
     resp_get = requests.get(f"{SUPABASE_URL}/rest/v1/editais?select=chave_unica", headers=headers, timeout=20)
@@ -534,9 +539,9 @@ def salvar_no_supabase(lista_editais):
 
 
 if __name__ == "__main__":
-    print(f"Iniciando varredura Editais Hunter Sul & Nacional ({HOJE})...")
+    print(f"Iniciando varredura Editais Hunter Multi-Fonte ({HOJE})...")
     todos = []
     todos.extend(coletar_edital_cultural())
-    todos.extend(coletar_portais_sul_e_nacionais())
-    todos.extend(coletar_mapas_culturais())
+    todos.extend(coletar_diarios_oficiais_sul())
+    todos.extend(coletar_plataformas_oficiais_indexadas())
     salvar_no_supabase(todos)

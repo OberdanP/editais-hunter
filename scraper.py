@@ -1,13 +1,25 @@
 import os
 import re
+import ssl
+import smtplib
 import hashlib
 import xml.etree.ElementTree as ET
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from email.utils import parsedate_to_datetime
 from datetime import datetime
 import requests
 from bs4 import BeautifulSoup
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
+
+EMAIL_USER = os.environ.get("EMAIL_USER", "").strip()
+EMAIL_PASS = os.environ.get("EMAIL_PASS", "").strip()
+EMAIL_TO = os.environ.get("EMAIL_TO", "").strip()
+
+HOJE = datetime.now().date()
+ANO_MINIMO = 2026
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -24,7 +36,23 @@ MESES_PT = {
 TERMOS_EDITAL = [
     "edital", "chamamento", "prêmio", "premio", "seleção pública", "selecao publica",
     "fomento", "pnab", "aldir blanc", "rouanet", "ocupação", "ocupacao",
-    "festival", "bolsa", "circulação", "circulacao", "credenciamento"
+    "festival", "bolsa", "circulação", "circulacao", "credenciamento", "profice", "fac rs", "procultura"
+]
+
+CIDADES_SC = [
+    "gaspar", "blumenau", "itajaí", "itajai", "brusque", "balneário camboriú",
+    "balneario camboriu", "timbó", "timbo", "indaial", "pomerode", "navegantes",
+    "ilhota", "camboriú", "florianópolis", "florianopolis", "joinville", "chapecó", "criciúma", "lages"
+]
+
+CIDADES_PR = [
+    "curitiba", "londrina", "maringá", "maringa", "ponta grossa", "cascavel",
+    "são josé dos pinhais", "foz do iguaçu", "colombo", "guarapuava"
+]
+
+CIDADES_RS = [
+    "porto alegre", "caxias do sul", "pelotas", "canoas", "santa maria",
+    "gravataí", "viamão", "novo hamburgo", "são leopoldo", "passo fundo"
 ]
 
 
@@ -32,11 +60,41 @@ def gerar_chave(texto: str) -> str:
     return hashlib.md5(texto.strip().lower().encode("utf-8")).hexdigest()[:16]
 
 
-def eh_edital_real(titulo: str, texto: str) -> bool:
-    base = f"{titulo} {texto[:400]}".lower()
-    if any(b in titulo.lower() for b in ["como escrever", "dicas para", "o que é", "entenda como", "guia completo"]):
+def eh_edital_vigente(titulo: str, texto: str, prazo_iso, pub_ano=None) -> bool:
+    base = f"{titulo} {texto[:2000]}".lower()
+
+    bloqueados = [
+        "como escrever", "dicas para", "o que é", "entenda como", "guia completo",
+        "resultado final", "homologação", "homologacao", "errata", "ata de reunião",
+        "lista de habilitados", "lista de inscritos", "prestação de contas"
+    ]
+    if any(b in titulo.lower() for b in bloqueados):
         return False
-    return any(t in base for t in TERMOS_EDITAL)
+
+    if not any(t in base for t in TERMOS_EDITAL):
+        return False
+
+    # 1. Se tem data de inscrição identificada, exige que seja hoje ou futura (>= HOJE)
+    if prazo_iso:
+        try:
+            dt_prazo = datetime.strptime(prazo_iso, "%Y-%m-%d").date()
+            return dt_prazo >= HOJE
+        except ValueError:
+            pass
+
+    # 2. Bloqueia qualquer menção a anos anteriores a 2026 (2018 a 2025)
+    anos_antigos = [str(a) for a in range(2018, ANO_MINIMO)]
+    if any(ant in base for ant in anos_antigos):
+        return False
+
+    # 3. Sem prazo explícito: exige referência explícita a 2026 ou 2027 (no texto ou na data do feed)
+    anos_validos = ["2026", "2027"]
+    if any(v in base for v in anos_validos):
+        return True
+    if pub_ano and pub_ano >= ANO_MINIMO:
+        return True
+
+    return False
 
 
 def limpar_nome_edital(titulo: str) -> str:
@@ -45,7 +103,7 @@ def limpar_nome_edital(titulo: str) -> str:
         r"^(estão\s+)?abertas\s+(as\s+)?inscrições\s+(para\s+(o|a|os|as)?\s*)?",
         r"^inscrições\s+abertas\s+(para\s+(o|a|os|as)?\s*)?",
         r"^(saiu|confira|veja|conheça|lançado|publicado)\s+(o|a|os|as)?\s*",
-        r"^(governo|prefeitura|ministério|minc|fcc|funarte)\s+(lança|abre|publica|divulga)\s+(o|a|os|as)?\s*"
+        r"^(governo|prefeitura|ministério|minc|fcc|funarte|sedac|seec)\s+(lança|abre|publica|divulga)\s+(o|a|os|as)?\s*"
     ]
     for p in prefixos:
         novo = re.sub(p, "", t, flags=re.IGNORECASE).strip(" :-–—")
@@ -57,7 +115,7 @@ def limpar_nome_edital(titulo: str) -> str:
 def extrair_valor_projeto(texto: str) -> float:
     t = texto.replace("\xa0", " ")
 
-    def converter_num(num_str: str, mult: str = "") -> float:
+    def converter(num_str: str, mult: str = "") -> float:
         limpo = num_str.replace(".", "").replace(",", ".")
         try:
             v = float(limpo)
@@ -69,20 +127,19 @@ def extrair_valor_projeto(texto: str) -> float:
         except ValueError:
             return 0.0
 
-    # 1. Prioriza valores explicitamente por projeto / prêmio / cachê
-    padrao_proj = r"(?:por\s+projeto|por\s+proposta|valor\s+individual|pr[êe]mios?\s+de|cach[êe]s?\s+de|bolsas?\s+de|apoio\s+de|at[ée])\s*R\$\s*([\d\.]+(?:,\d{2})?)\s*(milh(?:ão|ões|ao|oes)|mil)?"
-    vals_proj = []
-    for m in re.finditer(padrao_proj, t, flags=re.IGNORECASE):
-        v = converter_num(m.group(1), m.group(2) or "")
+    padrao_ind = r"(?:por\s+projeto|por\s+proposta|valor\s+individual|pr[êe]mios?\s+de|cach[êe]s?\s+de|bolsas?\s+de|apoio\s+de|valor\s+de|at[ée])\s*(?:R\$\s*)?([\d\.]+(?:,\d{2})?)\s*(milh(?:ão|ões|ao|oes)|mil(?:\s+reais)?)?"
+    vals_ind = []
+    for m in re.finditer(padrao_ind, t, flags=re.IGNORECASE):
+        v = converter(m.group(1), m.group(2) or "")
         if 500 <= v <= 600_000:
-            vals_proj.append(v)
-    if vals_proj:
-        return max(vals_proj)
+            vals_ind.append(v)
+    if vals_ind:
+        return max(vals_ind)
 
-    # 2. Busca valores gerais em R$, ignorando montantes globais milionários quando houver valores de projeto
+    padrao_geral = r"(?:R\$\s*([\d\.]+(?:,\d{2})?)\s*(milh(?:ão|ões|ao|oes)|mil)?|(\d{1,3}(?:\.\d{3})*)\s+mil\s+reais)"
     vals_gerais = []
-    for m in re.finditer(r"R\$\s*([\d\.]+(?:,\d{2})?)\s*(milh(?:ão|ões|ao|oes)|mil)?", t, flags=re.IGNORECASE):
-        v = converter_num(m.group(1), m.group(2) or "")
+    for m in re.finditer(padrao_geral, t, flags=re.IGNORECASE):
+        v = converter(m.group(1), m.group(2) or "") if m.group(1) else converter(m.group(3), "mil")
         if 500 <= v <= 500_000:
             vals_gerais.append(v)
     if vals_gerais:
@@ -93,67 +150,56 @@ def extrair_valor_projeto(texto: str) -> float:
 
 def extrair_prazo_inscricao(texto: str):
     t = texto.lower()
-    # Foca primeiro nos trechos próximos a palavras de prazo
-    trechos = []
-    for m in re.finditer(r"(?:inscri[çc][õo]es|prazo|at[ée]|encerram|submiss[ãa]o|envio).{0,90}", t):
-        trechos.append(m.group(0))
+    trechos = [m.group(0) for m in re.finditer(r"(?:inscri[çc][õo]es|prazo|at[ée]|encerram|submiss[ãa]o|envio|prorrogad).{0,100}", t)]
     trechos.append(t)
 
     for bloco in trechos:
-        # Formato DD/MM/YYYY ou DD.MM.YYYY
-        m_num = re.search(r"(\d{1,2})[/\.](\d{1,2})[/\.](202\d)", bloco)
-        if m_num:
+        datas = []
+        for m_num in re.finditer(r"(\d{1,2})[/\.](\d{1,2})[/\.](202\d)", bloco):
             dia, mes, ano = map(int, m_num.groups())
             try:
-                return datetime(ano, mes, dia).strftime("%Y-%m-%d")
+                datas.append(datetime(ano, mes, dia).date())
             except ValueError:
                 pass
 
-        # Formato por extenso: "15 de janeiro de 2027"
-        m_ext = re.search(r"(\d{1,2})\s+de\s+([a-zç]+)\s+de\s+(202\d)", bloco)
-        if m_ext:
+        for m_ext in re.finditer(r"(\d{1,2})\s+de\s+([a-zç]+)\s+de\s+(202\d)", bloco):
             dia = int(m_ext.group(1))
             mes = MESES_PT.get(m_ext.group(2))
             ano = int(m_ext.group(3))
             if mes:
                 try:
-                    return datetime(ano, mes, dia).strftime("%Y-%m-%d")
+                    datas.append(datetime(ano, mes, dia).date())
                 except ValueError:
                     pass
+
+        if datas:
+            return max(datas).strftime("%Y-%m-%d")
+
     return None
 
 
 def extrair_tempo_execucao(texto: str) -> str:
     t = texto.lower()
     m = re.search(
-        r"(?:execu[çc][ãa]o|realiza[çc][ãa]o|vig[êe]ncia|dura[çc][ãa]o|executar).{0,55}?(\d{1,3}\s*(?:meses|m[êe]s|dias|anos?))",
+        r"(?:execu[çc][ãa]o|realiza[çc][ãa]o|vig[êe]ncia|dura[çc][ãa]o|executar).{0,60}?(\d{1,3}\s*(?:meses|m[êe]s|dias|anos?))",
         t
     )
-    if m:
-        return m.group(1).strip()
-
-    m_data = re.search(r"(?:execu[çc][ãa]o|realiza[çc][ãa]o).{0,45}?at[ée]\s+(\d{2}/\d{2}/202\d)", t)
-    if m_data:
-        return f"Até {m_data.group(1)}"
-
-    return "Conforme edital"
+    return m.group(1).strip() if m else "Conforme edital"
 
 
 def extrair_proponente(texto: str) -> str:
     t = texto.lower()
-
-    # Verifica exclusividades primeiro
     if any(k in t for k in ["exclusivo para pessoa jurídica", "exclusivo para pessoa juridica", "apenas pessoa jurídica", "apenas pj", "somente pessoa jurídica", "vedada a participação de pessoa física"]):
         return "MEI / PJ" if "mei" in t else "PJ"
     if any(k in t for k in ["exclusivo para pessoa física", "exclusivo para pessoa fisica", "apenas pessoa física", "somente pessoa física", "somente pf"]):
         return "PF"
 
     perfis = []
-    if any(k in t for k in ["pessoa física", "pessoa fisica", "pessoas físicas", "cpf", "artista individual", "agente cultural individual"]):
+    if any(k in t for k in ["pessoa física", "pessoa fisica", "pessoas físicas", "cpf", "artista individual", "agente cultural"]):
         perfis.append("PF")
     if any(k in t for k in [" mei", "mei ", "mei,", "mei.", "microempreendedor"]):
         perfis.append("MEI")
-    if any(k in t for k in ["pessoa jurídica", "pessoa juridica", "pessoas jurídicas", "cnpj", " osc", "organização da sociedade civil", "empresa", "associação", "cooperativa", "entidade cultural"]):
+    if any(k in t for k in ["pessoa jurídica", "pessoa juridica", "pessoas jurídicas", "cnpj", " osc", "organização da sociedade civil", "empresa", "associação", "cooperativa"]):
         perfis.append("PJ")
 
     return " / ".join(perfis) if perfis else "PF / MEI / PJ"
@@ -161,12 +207,23 @@ def extrair_proponente(texto: str) -> str:
 
 def classificar_escopo_e_local(texto: str):
     t = texto.lower()
-    cidades_sc = ["gaspar", "blumenau", "itajaí", "itajai", "florianópolis", "joinville", "timbó", "navegantes", "brusque", "balneário camboriú", "chapecó", "criciúma", "lages"]
-    for c in cidades_sc:
+    for c in CIDADES_SC:
         if c in t:
             return "Municipal", f"{c.title()} - SC"
-    if any(k in t for k in ["santa catarina", "fcc", "elisabete anderle", "pic ", "catarinense", " sc ", "/sc"]):
+    for c in CIDADES_PR:
+        if c in t:
+            return "Municipal", f"{c.title()} - PR"
+    for c in CIDADES_RS:
+        if c in t:
+            return "Municipal", f"{c.title()} - RS"
+
+    if any(k in t for k in ["santa catarina", "fcc", "elisabete anderle", "pic ", "catarinense", " sc ", "/sc", "dom/sc"]):
         return "Estadual", "Santa Catarina - SC"
+    if any(k in t for k in ["paraná", "parana", "profice", "seec-pr", "paranaense", " pr ", "/pr"]):
+        return "Estadual", "Paraná - PR"
+    if any(k in t for k in ["rio grande do sul", "sedac", "pró-cultura rs", "procultura rs", "fac rs", "gaúcho", "gaucho", " rs ", "/rs"]):
+        return "Estadual", "Rio Grande do Sul - RS"
+
     return "Nacional", "Brasil"
 
 
@@ -188,15 +245,20 @@ def classificar_mecanismo(texto: str) -> str:
         return "Prêmio"
     if any(k in t for k in ["credenciamento", "cachê", "cache", "contratação"]):
         return "Cachê / Credenciamento"
-    if any(k in t for k in ["incentivo fiscal", "rouanet", "pic "]):
+    if any(k in t for k in ["incentivo fiscal", "rouanet", "pic ", "profice", "lic rs"]):
         return "Incentivo Fiscal"
     return "Fomento Direto"
 
 
-def montar_registro(titulo_bruto: str, texto_completo: str, link_oficial: str, orgao: str, escopo_forca=None, local_forca=None):
+def montar_registro(titulo_bruto: str, texto_completo: str, link_oficial: str, orgao: str, escopo_f=None, local_f=None, prazo_forca=None, pub_ano=None):
     nome = limpar_nome_edital(titulo_bruto)
     base = f"{nome} {texto_completo}"
-    escopo, local = (escopo_forca, local_forca) if escopo_forca else classificar_escopo_e_local(base)
+    prazo = prazo_forca or extrair_prazo_inscricao(base)
+
+    if not eh_edital_vigente(nome, texto_completo, prazo, pub_ano):
+        return None
+
+    escopo, local = (escopo_f, local_f) if escopo_f else classificar_escopo_e_local(base)
     return {
         "chave_unica": gerar_chave(nome),
         "status": "Novo",
@@ -209,7 +271,7 @@ def montar_registro(titulo_bruto: str, texto_completo: str, link_oficial: str, o
         "proponente": extrair_proponente(base),
         "mecanismo": classificar_mecanismo(base),
         "valor_projeto": extrair_valor_projeto(base),
-        "prazo_inscricao": extrair_prazo_inscricao(base),
+        "prazo_inscricao": prazo,
         "tempo_execucao": extrair_tempo_execucao(base),
         "link_oficial": link_oficial
     }
@@ -219,6 +281,8 @@ def coletar_edital_cultural():
     resultados = []
     feeds = [
         ("https://editalcultural.com.br/editais-sc/feed/", "Edital Cultural (SC)"),
+        ("https://editalcultural.com.br/editais-pr/feed/", "Edital Cultural (PR)"),
+        ("https://editalcultural.com.br/editais-rs/feed/", "Edital Cultural (RS)"),
         ("https://editalcultural.com.br/category/musica/feed/", "Edital Cultural (Música)"),
         ("https://editalcultural.com.br/feed/", "Edital Cultural")
     ]
@@ -226,23 +290,27 @@ def coletar_edital_cultural():
 
     for url, orgao in feeds:
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=20)
+            resp = requests.get(url, headers=HEADERS, timeout=15)
             if resp.status_code != 200:
                 continue
             root = ET.fromstring(resp.content)
             for item in root.findall(".//item")[:15]:
                 titulo = (item.findtext("title") or "").strip()
                 link_post = (item.findtext("link") or "").strip()
+                pub_str = (item.findtext("pubDate") or "").strip()
+                pub_ano = None
+                if pub_str:
+                    try:
+                        pub_ano = parsedate_to_datetime(pub_str).year
+                    except Exception:
+                        pass
+
                 content_el = item.find("content:encoded", ns)
                 html_corpo = content_el.text if (content_el is not None and content_el.text) else (item.findtext("description") or "")
 
                 soup = BeautifulSoup(html_corpo, "html.parser")
                 texto_limpo = soup.get_text(" ", strip=True)
 
-                if not eh_edital_real(titulo, texto_limpo):
-                    continue
-
-                # Tenta extrair o link direto do órgão oficial dentro da publicação
                 link_direto = link_post
                 for a in soup.select("a[href]"):
                     href = a.get("href", "")
@@ -250,22 +318,38 @@ def coletar_edital_cultural():
                         link_direto = href
                         break
 
-                resultados.append(montar_registro(titulo, texto_limpo, link_direto, orgao))
+                reg = montar_registro(titulo, texto_limpo, link_direto, orgao, pub_ano=pub_ano)
+                if reg:
+                    resultados.append(reg)
         except Exception as e:
-            print(f"Erro feed {url}: {e}")
+            print(f"Aviso feed {url}: {e}")
     return resultados
 
 
-def coletar_paginas_oficiais():
+def coletar_portais_sul_e_nacionais():
     resultados = []
     fontes = [
+        # Vale do Itajaí e Santa Catarina (SC)
         ("https://www.cultura.sc.gov.br/editais", "Fundação Catarinense de Cultura (FCC)", "Estadual", "Santa Catarina - SC"),
+        ("https://www.gaspar.sc.gov.br/editais/", "Prefeitura de Gaspar - SC", "Municipal", "Gaspar - SC"),
+        ("https://www.fcblu.com.br/editais", "Fundação Cultural de Blumenau", "Municipal", "Blumenau - SC"),
+        ("https://fundacaocultural.itajai.sc.gov.br/editais", "Fundação Cultural de Itajaí", "Municipal", "Itajaí - SC"),
+        ("https://www.brusque.sc.gov.br/editais", "Prefeitura de Brusque - SC", "Municipal", "Brusque - SC"),
+        ("https://culturabc.com.br/editais/", "Fundação Cultural de Balneário Camboriú", "Municipal", "Balneário Camboriú - SC"),
+        ("https://www.joinville.sc.gov.br/edital/", "Prefeitura de Joinville - SC", "Municipal", "Joinville - SC"),
+        # Paraná (PR)
+        ("https://www.cultura.pr.gov.br/Pagina/Editais", "Secretaria da Cultura do Paraná (SEEC-PR)", "Estadual", "Paraná - PR"),
+        ("https://www.fundacaoculturaldecuritiba.com.br/editais/", "Fundação Cultural de Curitiba", "Municipal", "Curitiba - PR"),
+        # Rio Grande do Sul (RS)
+        ("https://cultura.rs.gov.br/editais", "Secretaria da Cultura do RS (SEDAC)", "Estadual", "Rio Grande do Sul - RS"),
+        ("https://www.procultura.rs.gov.br/", "Pró-Cultura RS", "Estadual", "Rio Grande do Sul - RS"),
+        # Nacionais
         ("https://www.gov.br/cultura/pt-br/assuntos/editais", "Ministério da Cultura (MinC)", "Nacional", "Brasil"),
         ("https://www.gov.br/funarte/pt-br/editais-1", "Funarte / MinC", "Nacional", "Brasil")
     ]
     for url_lista, orgao, escopo, local in fontes:
         try:
-            resp = requests.get(url_lista, headers=HEADERS, timeout=18)
+            resp = requests.get(url_lista, headers=HEADERS, timeout=12)
             if resp.status_code != 200:
                 continue
             soup = BeautifulSoup(resp.text, "html.parser")
@@ -273,9 +357,9 @@ def coletar_paginas_oficiais():
             for a in soup.select("a[href]"):
                 titulo = re.sub(r"\s+", " ", a.get_text(strip=True))
                 href = a.get("href", "")
-                if len(titulo) < 18 or href in vistos:
+                if len(titulo) < 16 or href in vistos:
                     continue
-                if not any(k in f"{titulo} {href}".lower() for k in ["edital", "chamamento", "premio", "prêmio", "pnab", "selecao", "seleção"]):
+                if not any(k in f"{titulo} {href}".lower() for k in ["edital", "chamamento", "premio", "prêmio", "pnab", "cultura", "selecao", "seleção", "profice", "fac"]):
                     continue
                 if href.startswith("/"):
                     base_dom = "/".join(url_lista.split("/")[:3])
@@ -284,22 +368,23 @@ def coletar_paginas_oficiais():
                     continue
                 vistos.add(href)
 
-                # Lê a página interna do edital para extrair valor, prazo, execução e PF/PJ
                 texto_interno = titulo
                 try:
-                    r_int = requests.get(href, headers=HEADERS, timeout=10)
-                    if r_int.status_code == 200:
+                    r_int = requests.get(href, headers=HEADERS, timeout=6)
+                    if r_int.status_code == 200 and "text/html" in r_int.headers.get("Content-Type", ""):
                         s_int = BeautifulSoup(r_int.text, "html.parser")
-                        corpo = s_int.select_one("#content-core, main, article, .conteudo") or s_int
-                        texto_interno = corpo.get_text(" ", strip=True)[:6000]
+                        corpo = s_int.select_one("#content-core, main, article, .conteudo, .content") or s_int
+                        texto_interno = corpo.get_text(" ", strip=True)[:5000]
                 except Exception:
                     pass
 
-                resultados.append(montar_registro(titulo, texto_interno, href, orgao, escopo, local))
-                if len(vistos) >= 10:
+                reg = montar_registro(titulo, texto_interno, href, orgao, escopo, local)
+                if reg:
+                    resultados.append(reg)
+                if len(vistos) >= 6:
                     break
         except Exception as e:
-            print(f"Erro portal {orgao}: {e}")
+            print(f"Aviso portal {orgao}: {e}")
     return resultados
 
 
@@ -309,39 +394,95 @@ def coletar_mapas_culturais():
         ("https://mapascultura.sc.gov.br/api/opportunity/find", "Mapa Cultural SC", "Estadual", "Santa Catarina - SC"),
         ("https://mapas.cultura.gov.br/api/opportunity/find", "Mapa da Cultura / MinC", None, None)
     ]
-    headers_api = {
-        **HEADERS,
-        "Accept": "application/json",
-        "X-Requested-With": "XMLHttpRequest"
-    }
+    headers_api = {**HEADERS, "Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}
     params = {
         "@select": "id,name,shortDescription,longDescription,registrationTo,singleUrl",
-        "@limit": 20,
+        "@limit": 25,
         "@order": "createTimestamp DESC"
     }
     for api_url, orgao, escopo_f, local_f in apis:
         try:
-            resp = requests.get(api_url, params=params, headers=headers_api, timeout=18)
+            resp = requests.get(api_url, params=params, headers=headers_api, timeout=12)
             if resp.status_code != 200 or not resp.text.strip().startswith("["):
                 continue
             for item in resp.json():
                 nome = (item.get("name") or "").strip()
                 desc = f"{item.get('shortDescription') or ''} {item.get('longDescription') or ''}"
-                if not nome or not eh_edital_real(nome, desc):
+                if not nome:
                     continue
-                link = item.get("singleUrl") or api_url.replace("/api/opportunity/find", f"/oportunidade/{item.get('id')}")
-                reg = montar_registro(nome, desc, link, orgao, escopo_f, local_f)
 
+                prazo_api = None
                 reg_to = item.get("registrationTo")
                 if isinstance(reg_to, dict) and reg_to.get("date"):
-                    reg["prazo_inscricao"] = reg_to["date"][:10]
+                    prazo_api = reg_to["date"][:10]
                 elif isinstance(reg_to, str) and len(reg_to) >= 10:
-                    reg["prazo_inscricao"] = reg_to[:10]
+                    prazo_api = reg_to[:10]
 
-                resultados.append(reg)
+                link = item.get("singleUrl") or api_url.replace("/api/opportunity/find", f"/oportunidade/{item.get('id')}")
+                reg = montar_registro(nome, desc, link, orgao, escopo_f, local_f, prazo_api)
+                if reg:
+                    resultados.append(reg)
         except Exception as e:
-            print(f"Erro API {orgao}: {e}")
+            print(f"Aviso API {orgao}: {e}")
     return resultados
+
+
+def enviar_alerta_email(novos_editais):
+    if not novos_editais:
+        return
+    if not (EMAIL_USER and EMAIL_PASS and EMAIL_TO):
+        print("Alerta por e-mail aguardando configuração de EMAIL_USER, EMAIL_PASS e EMAIL_TO.")
+        return
+
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = f"🎯 Editais Hunter: {len(novos_editais)} novo(s) edital(is) vigente(s)!"
+    msg["From"] = EMAIL_USER
+    msg["To"] = EMAIL_TO
+
+    itens_html = ""
+    for ed in novos_editais:
+        val = f"R$ {ed['valor_projeto']:,.0f}".replace(",", ".") if ed["valor_projeto"] > 0 else "Ver no edital"
+        prazo = ed["prazo_inscricao"].split("-")[::-1] if ed["prazo_inscricao"] else []
+        prazo_fmt = "/".join(prazo) if len(prazo) == 3 else "Vigente 2026/2027"
+        itens_html += f"""
+        <div style="border:1px solid #e4e4e7; border-radius:8px; padding:12px; margin-bottom:12px; font-family:Arial,sans-serif;">
+          <div style="font-size:12px; color:#059669; font-weight:bold;">{ed['orgao']} • {ed['localidade']}</div>
+          <div style="font-size:15px; font-weight:bold; color:#18181b; margin:4px 0;">{ed['nome']}</div>
+          <div style="font-size:13px; color:#3f3f46;">
+            <strong>Valor:</strong> {val} &nbsp;|&nbsp;
+            <strong>Prazo:</strong> {prazo_fmt} &nbsp;|&nbsp;
+            <strong>Perfil:</strong> {ed['proponente']}
+          </div>
+          <div style="margin-top:8px;">
+            <a href="{ed['link_oficial']}" style="background:#059669; color:#fff; padding:6px 12px; text-decoration:none; border-radius:5px; font-size:12px;">Abrir Edital ↗</a>
+          </div>
+        </div>
+        """
+
+    html = f"""
+    <html>
+      <body style="background:#f4f4f5; padding:16px; font-family:Arial,sans-serif;">
+        <div style="max-width:600px; margin:auto; background:#ffffff; padding:20px; border-radius:10px;">
+          <h2 style="color:#18181b; margin-top:0;">Radar Editais Hunter (Sul & Nacional)</h2>
+          <p style="color:#52525b; font-size:14px;">Novas oportunidades vigentes detectadas na última varredura:</p>
+          {itens_html}
+          <p style="font-size:12px; color:#71717a; margin-top:16px;">
+            Acesse seu painel completo: <a href="https://oberdanp.github.io/editais-hunter/">oberdanp.github.io/editais-hunter</a>
+          </p>
+        </div>
+      </body>
+    </html>
+    """
+    msg.attach(MIMEText(html, "html", "utf-8"))
+
+    try:
+        contexto = ssl.create_default_context()
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=contexto) as server:
+            server.login(EMAIL_USER, EMAIL_PASS)
+            server.sendmail(EMAIL_USER, EMAIL_TO, msg.as_string())
+        print(f"Alerta enviado por e-mail para {EMAIL_TO}!")
+    except Exception as e:
+        print(f"Erro ao enviar e-mail: {e}")
 
 
 def salvar_no_supabase(lista_editais):
@@ -357,39 +498,18 @@ def salvar_no_supabase(lista_editais):
     if SUPABASE_KEY.startswith("eyJ"):
         headers["Authorization"] = f"Bearer {SUPABASE_KEY}"
 
-    # Remove matérias antigas do Google News da base para manter apenas editais catalogados
-    requests.delete(f"{SUPABASE_URL}/rest/v1/editais?link_oficial=ilike.*news.google.com*", headers=headers, timeout=20)
+    # Limpa automaticamente do banco qualquer edital vencido antes de hoje ou de anos anteriores a 2026
+    hoje_str = HOJE.strftime("%Y-%m-%d")
+    requests.delete(f"{SUPABASE_URL}/rest/v1/editais?link_oficial=ilike.*news.google.com*", headers=headers, timeout=15)
+    requests.delete(f"{SUPABASE_URL}/rest/v1/editais?prazo_inscricao=lt.{hoje_str}", headers=headers, timeout=15)
+    for ano_velho in range(2018, ANO_MINIMO):
+        requests.delete(f"{SUPABASE_URL}/rest/v1/editais?nome=ilike.*{ano_velho}*", headers=headers, timeout=15)
 
     unicos = {}
     for ed in lista_editais:
-        if ed.get("nome"):
+        if ed and ed.get("nome"):
             unicos[ed["chave_unica"]] = ed
 
     payload = list(unicos.values())
-    print(f"Editais reais catalogados nesta rodada: {len(payload)}")
+    print(f"Editais vigentes (2026/2027) catalogados: {len(payload)}")
     if not payload:
-        return
-
-    existentes = set()
-    resp_get = requests.get(f"{SUPABASE_URL}/rest/v1/editais?select=chave_unica", headers=headers, timeout=20)
-    if resp_get.status_code == 200:
-        existentes = {row["chave_unica"] for row in resp_get.json() if row.get("chave_unica")}
-
-    novos = [item for item in payload if item["chave_unica"] not in existentes]
-    if not novos:
-        print("Nenhum edital inédito novo para inserir.")
-        return
-
-    resp_post = requests.post(f"{SUPABASE_URL}/rest/v1/editais", json=novos, headers=headers, timeout=30)
-    print(f"Status Supabase: {resp_post.status_code} | Novos editais salvos: {len(novos)}")
-    if resp_post.status_code >= 400:
-        print("Detalhe:", resp_post.text)
-
-
-if __name__ == "__main__":
-    print("Iniciando varredura de editais catalogados...")
-    todos = []
-    todos.extend(coletar_edital_cultural())
-    todos.extend(coletar_paginas_oficiais())
-    todos.extend(coletar_mapas_culturais())
-    salvar_no_supabase(todos)

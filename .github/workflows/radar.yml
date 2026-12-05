@@ -2,7 +2,6 @@ name: Radar Editais Hunter
 
 on:
   schedule:
-    # Roda automaticamente todos os dias às 08h, 13h e 18h (Horário de Brasília)
     - cron: '0 11,16,21 * * *'
   workflow_dispatch:
 
@@ -25,4 +24,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          EMAIL_USER: ${{ secrets.EMAIL_USER }}
+          EMAIL_PASS: ${{ secrets.EMAIL_PASS }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
         run: python scraper.py
